@@ -171,6 +171,9 @@ class TextureGLES final : public Texture,
   /// false, the FBO must be re-attached before use.
   bool CachedFBOMatchesSubresource(uint32_t mip_level, uint32_t slice) const;
 
+  /// Retrieve the reactor handle for this texture.
+  const HandleGLES& GetHandle() const { return handle_.Get(); }
+
   // Visible for testing.
   std::optional<HandleGLES> GetSyncFence() const;
 
@@ -188,8 +191,12 @@ class TextureGLES final : public Texture,
   // pipeline) keeps its single base-level allocation, and per-level uploads
   // only pay for the levels they actually touch.
   //
-  // Sized for up to 6 cubemap faces × 16 mip levels (covers a 32k base
-  // dimension); requested levels above this are simply not tracked.
+  // One entry per independently-allocated slice: 6 for a cube (each face is a
+  // separate `glTexImage2D`), 1 otherwise. Array textures also use a single
+  // entry because `glTexImage3D` allocates every layer of a mip level at once,
+  // so there is nothing per-layer to track. Each entry covers up to 16 mip
+  // levels (a 32k base dimension); requested levels above this are simply not
+  // tracked.
   static constexpr size_t kMaxTrackedMipLevels = 16;
   std::array<std::bitset<kMaxTrackedMipLevels>, 6> slice_mip_initialized_ = {};
   const bool is_wrapped_;
@@ -224,6 +231,10 @@ class TextureGLES final : public Texture,
   ISize GetSize() const override;
 
   void InitializeContentsIfNecessary();
+
+  // Makes the current context wait for the fence set by `SetFence`, if any,
+  // then clears it.
+  void WaitForFence();
 
   // Allocates storage for `(slice, mip_level)` if it has not been allocated
   // yet, so the subresource can be attached to a framebuffer. Returns false on

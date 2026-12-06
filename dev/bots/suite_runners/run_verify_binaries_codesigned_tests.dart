@@ -98,6 +98,7 @@ List<String> binariesWithEntitlements(String flutterRoot) {
 List<String> binariesWithoutEntitlements(String flutterRoot) {
   final List<String> binaries = <String>[
     'artifacts/engine/darwin-x64-profile/FlutterMacOS.xcframework/macos-arm64_x86_64/FlutterMacOS.framework/Versions/A/FlutterMacOS',
+    'artifacts/engine/darwin-x64-profile/VMService.framework/Versions/A/VMService',
     'artifacts/engine/darwin-x64-release/FlutterMacOS.xcframework/macos-arm64_x86_64/FlutterMacOS.framework/Versions/A/FlutterMacOS',
     'artifacts/engine/darwin-x64/FlutterMacOS.xcframework/macos-arm64_x86_64/FlutterMacOS.framework/Versions/A/FlutterMacOS',
     'artifacts/engine/darwin-x64/font-subset',
@@ -109,6 +110,7 @@ List<String> binariesWithoutEntitlements(String flutterRoot) {
     'artifacts/engine/ios-profile/Flutter.xcframework/ios-arm64_x86_64-simulator/Flutter.framework/Flutter',
     'artifacts/engine/ios-profile/extension_safe/Flutter.xcframework/ios-arm64/Flutter.framework/Flutter',
     'artifacts/engine/ios-profile/extension_safe/Flutter.xcframework/ios-arm64_x86_64-simulator/Flutter.framework/Flutter',
+    'artifacts/engine/ios-profile/VMService.framework/VMService',
     'artifacts/engine/ios-release/Flutter.xcframework/ios-arm64/Flutter.framework/Flutter',
     'artifacts/engine/ios-release/Flutter.xcframework/ios-arm64_x86_64-simulator/Flutter.framework/Flutter',
     'artifacts/engine/ios-release/extension_safe/Flutter.xcframework/ios-arm64/Flutter.framework/Flutter',
@@ -121,6 +123,7 @@ List<String> binariesWithoutEntitlements(String flutterRoot) {
     'dart-sdk/bin/snapshots/dart2bytecode.dart.snapshot',
     'dart-sdk/bin/snapshots/dart2js_aot.dart.snapshot',
     'dart-sdk/bin/snapshots/dart2wasm_product.snapshot',
+    'dart-sdk/bin/snapshots/dart_runtime_service_vm_aot.dart.snapshot',
     'dart-sdk/bin/snapshots/dart_tooling_daemon_aot.dart.snapshot',
     'dart-sdk/bin/snapshots/dartdev_aot.dart.snapshot',
     'dart-sdk/bin/snapshots/dartdevc_aot.dart.snapshot',
@@ -428,9 +431,9 @@ Future<List<String>> findXcframeworksPaths(
     '-name',
     '*xcframework',
   ]);
-  final List<String> allXcframeworkPaths = LineSplitter.split(
-    result.stdout as String,
-  ).where((String s) => s.isNotEmpty).toList();
+  final List<String> allXcframeworkPaths = LineSplitter.split(result.stdout as String)
+      .where((String s) => s.isNotEmpty)
+      .toList();
   for (final path in allXcframeworkPaths) {
     print('Found: $path\n');
   }

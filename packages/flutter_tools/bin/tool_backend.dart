@@ -26,6 +26,8 @@ Future<void> main(List<String> arguments) async {
   final String? localEngineHost = Platform.environment['LOCAL_ENGINE_HOST'];
   final String? projectDirectory = Platform.environment['PROJECT_DIR'];
   final String? splitDebugInfo = Platform.environment['SPLIT_DEBUG_INFO'];
+  final String? buildName = Platform.environment['BUILD_NAME'];
+  final String? buildNumber = Platform.environment['BUILD_NUMBER'];
   final trackWidgetCreation = Platform.environment['TRACK_WIDGET_CREATION'] == 'true';
   final treeShakeIcons = Platform.environment['TREE_SHAKE_ICONS'] == 'true';
   final verbose = Platform.environment['VERBOSE_SCRIPT_LOGGING'] == 'true';
@@ -77,9 +79,7 @@ or
     'bin',
     if (Platform.isWindows) 'flutter.bat' else 'flutter',
   ]);
-  final target = targetPlatform.startsWith('darwin')
-      ? '${buildMode}_macos_bundle_flutter_assets'
-      : '${buildMode}_bundle_${targetPlatform}_assets';
+  final target = '${buildMode}_bundle_${targetPlatform}_assets';
   final Process assembleProcess = await Process.start(flutterExecutable, <String>[
     if (verbose) '--verbose',
     if (prefixedErrors) '--prefixed-errors',
@@ -98,6 +98,8 @@ or
     if (codeSizeDirectory != null) '-dCodeSizeDirectory=$codeSizeDirectory',
     if (flavor != null && flavor.isNotEmpty) '-dFlavor=$flavor',
     if (splitDebugInfo != null) '-dSplitDebugInfo=$splitDebugInfo',
+    if (buildName != null) '-dBuildName=$buildName',
+    if (buildNumber != null) '-dBuildNumber=$buildNumber',
     if (dartDefines != null) '--DartDefines=$dartDefines',
     if (extraGenSnapshotOptions != null) '--ExtraGenSnapshotOptions=$extraGenSnapshotOptions',
     if (frontendServerStarterPath != null) '-dFrontendServerStarterPath=$frontendServerStarterPath',

@@ -65,9 +65,6 @@ mixin FlutterFeatureFlagsIsEnabled implements FeatureFlags {
   bool get isWindowingEnabled => isEnabled(windowingFeature);
 
   @override
-  bool get isAccessibilityEvaluationsEnabled => isEnabled(accessibilityEvaluationsFeature);
-
-  @override
   bool get isLLDBDebuggingEnabled => isEnabled(lldbDebugging);
 
   @override
@@ -78,15 +75,20 @@ mixin FlutterFeatureFlagsIsEnabled implements FeatureFlags {
 
   @override
   bool get isMacOSArm64OnlyEnabled => isEnabled(macOSArm64Only);
+
+  @override
+  bool get isHcppEnabled => isEnabled(hcpp);
+
+  @override
+  bool get isToolExtensionsEnabled => isEnabled(toolExtensionsFeature);
 }
 
 interface class FlutterFeatureFlags extends FeatureFlags with FlutterFeatureFlagsIsEnabled {
   FlutterFeatureFlags({
-    required FlutterVersion flutterVersion,
-    required FlutterFeaturesConfig featuresConfig,
+    required this._flutterVersion,
+    required this._featuresConfig,
     required this.platform,
-  }) : _flutterVersion = flutterVersion,
-       _featuresConfig = featuresConfig;
+  });
 
   final FlutterVersion _flutterVersion;
   final FlutterFeaturesConfig _featuresConfig;
@@ -94,6 +96,16 @@ interface class FlutterFeatureFlags extends FeatureFlags with FlutterFeatureFlag
   @override
   @protected
   final Platform platform;
+
+  /// Returns a [FlutterFeatureFlags] that evaluates channel settings against
+  /// [flutterVersion] while preserving the same configuration and platform.
+  FlutterFeatureFlags withFlutterVersion(FlutterVersion flutterVersion) {
+    return FlutterFeatureFlags(
+      flutterVersion: flutterVersion,
+      featuresConfig: _featuresConfig,
+      platform: platform,
+    );
+  }
 
   @override
   bool isEnabled(Feature feature) {

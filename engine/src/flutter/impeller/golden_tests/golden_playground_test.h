@@ -92,7 +92,7 @@ class GoldenPlaygroundTest
 
   IRect GetWindowBounds() const;
 
-  [[nodiscard]] fml::Status SetCapabilities(
+  [[nodiscard]] absl::Status SetCapabilities(
       const std::shared_ptr<Capabilities>& capabilities);
 
   RuntimeStageBackend GetRuntimeStageBackend() const;
@@ -134,12 +134,6 @@ class GoldenPlaygroundTest
   // In particular, it will automatically GTEST_SKIP if the platform doesn't
   // support wide gamuts.
   [[nodiscard]] bool EnsureContextSupportsWideGamut() { return true; }
-
-  // See |Playground::EnsureContextSupportsAntialiasLines|
-  // GoldenPlaygroundTest uses testname matching in |Setup| to manage this.
-  // In particular, it will automatically GTEST_SKIP if the platform doesn't
-  // support experimental AA lines.
-  [[nodiscard]] bool EnsureContextSupportsAntialiasLines() { return true; }
 
  private:
 #if FML_OS_MACOSX

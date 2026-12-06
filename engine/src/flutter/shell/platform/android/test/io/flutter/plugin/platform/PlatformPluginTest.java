@@ -16,6 +16,7 @@ import static org.junit.Assert.fail;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -708,6 +709,24 @@ public class PlatformPluginTest {
   }
 
   @Test
+  public void constructorAppliesReplayedFrameworkHandlesBackToDelegate() {
+    Activity mockActivity = mock(Activity.class);
+    PlatformPluginDelegate mockPlatformPluginDelegate = mock(PlatformPluginDelegate.class);
+    doAnswer(
+            invocation -> {
+              PlatformChannel.PlatformMessageHandler handler = invocation.getArgument(0);
+              handler.setFrameworkHandlesBack(true);
+              return null;
+            })
+        .when(mockPlatformChannel)
+        .setPlatformMessageHandler(any());
+
+    new PlatformPlugin(mockActivity, mockPlatformChannel, mockPlatformPluginDelegate);
+
+    verify(mockPlatformPluginDelegate).setFrameworkHandlesBack(true);
+  }
+
+  @Test
   public void testPlatformPluginDelegateNull() throws Exception {
     Activity mockActivity = mock(Activity.class);
     PlatformPlugin platformPlugin =
@@ -854,9 +873,9 @@ public class PlatformPluginTest {
     // The intent action created by the plugin and passed to Intent.createChooser should be
     // 'Intent.ACTION_SEND'.
     Intent sendToIntent = intentCaptor.getValue();
-    assertEquals(sendToIntent.getAction(), Intent.ACTION_SEND);
-    assertEquals(sendToIntent.getType(), "text/plain");
-    assertEquals(sendToIntent.getStringExtra(Intent.EXTRA_TEXT), expectedContent);
+    assertEquals(Intent.ACTION_SEND, sendToIntent.getAction());
+    assertEquals("text/plain", sendToIntent.getType());
+    assertEquals(expectedContent, sendToIntent.getStringExtra(Intent.EXTRA_TEXT));
   }
 
   @Config(sdk = API_LEVELS.API_29)

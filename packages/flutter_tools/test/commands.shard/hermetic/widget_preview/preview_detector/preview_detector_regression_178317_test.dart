@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:file/memory.dart';
+import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/platform.dart';
@@ -26,18 +27,25 @@ void main() {
     late BufferLogger logger;
 
     var changeCounter = 0;
+    final detectedPubspecPaths = <String>[];
     void onChangeDetected(_) {
       changeCounter++;
     }
 
     setUp(() {
+      changeCounter = 0;
+      detectedPubspecPaths.clear();
+      final String flutterRoot = getFlutterRoot();
       fs = MemoryFileSystem.test(
         style: const LocalPlatform().isWindows ? FileSystemStyle.windows : FileSystemStyle.posix,
       );
       watcher = FakeWatcher();
       logger = BufferLogger.test();
       project = FlutterProject.fromDirectoryTest(fs.systemTempDirectory.createTempSync('root'));
+      final String sdkPath = fs.path.join(flutterRoot, 'bin', 'cache', 'dart-sdk');
+      final Artifacts artifacts = FakeArtifacts(sdkPath: sdkPath);
       previewDetector = PreviewDetector(
+        artifacts: artifacts,
         platform: FakePlatform(),
         previewAnalytics: WidgetPreviewAnalytics(
           analytics: getInitializedFakeAnalyticsInstance(
@@ -49,7 +57,7 @@ void main() {
         logger: logger,
         fs: fs,
         onChangeDetected: onChangeDetected,
-        onPubspecChangeDetected: onChangeDetected,
+        onPubspecChangeDetected: detectedPubspecPaths.add,
         watcherBuilder: (_) => watcher,
       );
     });
@@ -78,6 +86,35 @@ void main() {
       // Changes to .dart sources under ephemeral directories or sources that don't have valid
       // analysis contexts shouldn't trigger the change detection callback.
       expect(changeCounter, 0);
+    });
+
+    test('ignores changes to pubspec.yaml in nested non-project directories', () async {
+      await previewDetector.initialize();
+
+      final File nestedPubspec = fs.file(
+        fs.path.join(project.directory.path, '.claude', 'worktrees', 'unrelated', 'pubspec.yaml'),
+      )..createSync(recursive: true);
+
+      watcher.controller.add(WatchEvent(ChangeType.MODIFY, nestedPubspec.path));
+      await pumpEventQueue();
+      expect(detectedPubspecPaths, isEmpty);
+
+      project.pubspecFile.createSync(recursive: true);
+      watcher.controller.add(WatchEvent(ChangeType.MODIFY, project.pubspecFile.path));
+      await pumpEventQueue();
+      expect(detectedPubspecPaths, <String>[project.pubspecFile.path]);
+
+      project.pubspecFile.writeAsStringSync('''
+name: workspace_root
+workspace:
+  - packages/*
+''');
+      final File memberPubspec = fs.file(
+        fs.path.join(project.directory.path, 'packages', 'member_pkg', 'pubspec.yaml'),
+      )..createSync(recursive: true);
+      watcher.controller.add(WatchEvent(ChangeType.ADD, memberPubspec.path));
+      await pumpEventQueue();
+      expect(detectedPubspecPaths, <String>[project.pubspecFile.path, memberPubspec.path]);
     });
   });
 }

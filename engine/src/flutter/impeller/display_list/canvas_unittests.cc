@@ -4,12 +4,8 @@
 
 #include <unordered_map>
 #include "flutter/display_list/dl_tile_mode.h"
-#include "flutter/display_list/effects/dl_image_filter.h"
-#include "flutter/display_list/geometry/dl_geometry_types.h"
 #include "flutter/testing/testing.h"
 #include "gtest/gtest.h"
-#include "impeller/core/formats.h"
-#include "impeller/core/texture_descriptor.h"
 #include "impeller/display_list/aiks_unittests.h"
 #include "impeller/display_list/canvas.h"
 #include "impeller/display_list/dl_image_impeller.h"
@@ -246,6 +242,80 @@ TEST_P(AiksTest, BackdropCountDownBackdropIdMixed) {
                     ContentBoundsPromise::kContainsContents, 1, false, 1);
   canvas->Restore();
   EXPECT_FALSE(canvas->RequiresReadback());
+}
+
+TEST_P(AiksTest, BackdropGroupIdUsesCoverageUnionForSnapshot) {
+  ContentContext& context = GetContentContext();
+  auto canvas = CreateTestCanvas(context, Rect::MakeLTRB(0, 0, 1000, 1000),
+                                 /*requires_readback=*/true);
+  std::unordered_map<int64_t, BackdropData> data;
+  data[1] = BackdropData{
+      .backdrop_count = 2,
+      .all_filters_equal = true,
+      .coverage_union = Rect::MakeLTRB(100, 100, 200, 200),
+  };
+  canvas->SetBackdropData(data, 2);
+
+  auto blur =
+      flutter::DlImageFilter::MakeBlur(4, 4, flutter::DlTileMode::kClamp);
+
+  canvas->DrawRect(flutter::DlRect::MakeLTRB(0, 0, 1000, 1000),
+                   {.color = Color::Azure()});
+  canvas->SaveLayer({}, std::nullopt, blur.get(),
+                    ContentBoundsPromise::kContainsContents,
+                    /*total_content_depth=*/1, /*can_distribute_opacity=*/false,
+                    /*backdrop_id=*/1);
+  canvas->Restore();
+
+  canvas->SaveLayer({}, std::nullopt, blur.get(),
+                    ContentBoundsPromise::kContainsContents,
+                    /*total_content_depth=*/1, /*can_distribute_opacity=*/false,
+                    /*backdrop_id=*/1);
+  canvas->Restore();
+
+  const auto& backdrop_map = canvas->GetBackdropData();
+  auto it = backdrop_map.find(1);
+  ASSERT_TRUE(it != backdrop_map.end());
+  EXPECT_TRUE(it->second.shared_filter_snapshot.has_value());
+  if (it->second.shared_filter_snapshot.has_value()) {
+    ISize snapshot_size = it->second.shared_filter_snapshot->texture->GetSize();
+    EXPECT_LE(snapshot_size.width, 250u);
+    EXPECT_LE(snapshot_size.height, 250u);
+  }
+}
+
+TEST_P(AiksTest, BackdropGroupSharedSnapshotReservesContentDepth) {
+  ContentContext& context = GetContentContext();
+  auto canvas = CreateTestCanvas(context, Rect::MakeLTRB(0, 0, 1000, 1000),
+                                 /*requires_readback=*/true);
+  std::unordered_map<int64_t, BackdropData> data;
+  data[1] = BackdropData{
+      .backdrop_count = 2,
+      .all_filters_equal = true,
+      .coverage_union = Rect::MakeLTRB(100, 100, 300, 200),
+  };
+  canvas->SetBackdropData(data, 2);
+
+  auto blur =
+      flutter::DlImageFilter::MakeBlur(4, 4, flutter::DlTileMode::kClamp);
+
+  canvas->DrawRect(flutter::DlRect::MakeLTRB(0, 0, 1000, 1000),
+                   {.color = Color::Azure()});
+  for (int i = 0; i < 2; i++) {
+    canvas->SaveLayer({}, std::nullopt, blur.get(),
+                      ContentBoundsPromise::kContainsContents,
+                      /*total_content_depth=*/1,
+                      /*can_distribute_opacity=*/false,
+                      /*backdrop_id=*/1);
+    canvas->DrawRect(flutter::DlRect::MakeXYWH(100 + i * 100, 100, 100, 100),
+                     {.color = Color::Red()});
+    canvas->Restore();
+  }
+
+  const auto& backdrop_map = canvas->GetBackdropData();
+  auto it = backdrop_map.find(1);
+  ASSERT_TRUE(it != backdrop_map.end());
+  EXPECT_TRUE(it->second.shared_filter_snapshot.has_value());
 }
 
 // We only know the total number of backdrop filters, not the number of backdrop
@@ -544,81 +614,6 @@ TEST_P(AiksTest, BlendModeCompatibilityWithSDFRendering) {
               Canvas::IsCompatibleWithSDFRendering(paint))
         << "Failure for BlendMode: " << BlendModeToString(blend_mode);
   }
-}
-
-TEST_P(AiksTest, UpscaledRectReturnsEmptyForEmptyRect) {
-  ContentContext& context = GetContentContext();
-  auto canvas = CreateTestCanvas(context);
-
-  Rect empty_rect = Rect::MakeXYWH(0, 0, 0, 10);
-  EXPECT_TRUE(canvas->UpscaledRect(empty_rect).IsEmpty());
-}
-
-TEST_P(AiksTest, UpscaledRectReturnsUnmodifiedWithPerspective) {
-  ContentContext& context = GetContentContext();
-  auto canvas = CreateTestCanvas(context);
-
-  canvas->Transform(Matrix::MakePerspective(Degrees(60), 1, 1, 100));
-  ASSERT_TRUE(canvas->GetCurrentTransform().HasPerspective2D());
-
-  Rect subpixel_rect = Rect::MakeXYWH(10, 10, 0.1f, 0.1f);
-  EXPECT_EQ(canvas->UpscaledRect(subpixel_rect), subpixel_rect);
-}
-
-TEST_P(AiksTest, UpscaledRectReturnsEmptyWhenScaledToZero) {
-  ContentContext& context = GetContentContext();
-  auto canvas = CreateTestCanvas(context);
-
-  canvas->Scale(Vector3(0.0f, 1.0f));
-  Rect rect = Rect::MakeXYWH(0, 0, 10, 10);
-  EXPECT_TRUE(canvas->UpscaledRect(rect).IsEmpty());
-}
-
-TEST_P(AiksTest, UpscaledRectReturnsUnmodifiedWhenLargeEnough) {
-  ContentContext& context = GetContentContext();
-  auto canvas = CreateTestCanvas(context);
-
-  Rect rect = Rect::MakeXYWH(0, 0, 10, 20);
-  EXPECT_EQ(canvas->UpscaledRect(rect), rect);
-
-  canvas->Scale(Vector3(0.5f, 0.5f));
-  EXPECT_EQ(canvas->UpscaledRect(rect), rect);
-}
-
-TEST_P(AiksTest, UpscaledRectExpandsSubPixelRectWithUnscaledCanvas) {
-  ContentContext& context = GetContentContext();
-  auto canvas = CreateTestCanvas(context);
-
-  Point center = Point();
-  Size size = Size(0.2f, 10.0f);
-  Rect rect = Rect::MakeEllipseBounds(center, size * 0.5f);
-
-  Rect upscaled = canvas->UpscaledRect(rect);
-
-  Size expected_size = Size(1.0f, 10.0f);
-  Rect expected = Rect::MakeEllipseBounds(center, expected_size * 0.5f);
-  EXPECT_RECT_NEAR(upscaled, expected);
-}
-
-TEST_P(AiksTest, UpscaledRectExpandsSubPixelRectWithScaledCanvas) {
-  ContentContext& context = GetContentContext();
-  auto canvas = CreateTestCanvas(context);
-
-  // Canvas is scaled by 2x in the X direction and 4x in the Y direction.
-  canvas->Scale(Vector3(2.0f, 4.0f));
-
-  Point center = Point();
-  Size size = Size(0.2f, 10.0f);
-  Rect rect = Rect::MakeEllipseBounds(center, size * 0.5f);
-
-  Rect upscaled = canvas->UpscaledRect(rect);
-
-  // Rect's device size is (0.2 * 2, 10.0 * 4) = (0.4, 40.0) pixels.
-  // It's expanded to (1.0, 40.0) pixels.
-  // In local space, this corresponds to (1.0 / 2.0, 40.0 / 4.0) = (0.5, 10.0).
-  Size expected_local_size = Size(0.5f, 10.0f);
-  Rect expected = Rect::MakeEllipseBounds(center, expected_local_size * 0.5f);
-  EXPECT_RECT_NEAR(upscaled, expected);
 }
 
 TEST(CanvasTest, NonAntialiasedPaintIncompatibleWithSDFRendering) {

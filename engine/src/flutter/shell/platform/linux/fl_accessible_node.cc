@@ -61,6 +61,7 @@ struct FlAccessibleNodePrivate {
   gsize actions_length;
   GPtrArray* children;
   FlutterSemanticsFlags flags;
+  int32_t heading_level;
 };
 
 enum { PROP_0, PROP_ENGINE, PROP_VIEW_ID, PROP_ID, PROP_LAST };
@@ -72,6 +73,7 @@ enum { PROP_0, PROP_ENGINE, PROP_VIEW_ID, PROP_ID, PROP_LAST };
 static void fl_accessible_node_component_interface_init(
     AtkComponentIface* iface);
 static void fl_accessible_node_action_interface_init(AtkActionIface* iface);
+static void fl_accessible_node_text_interface_init(AtkTextIface* iface);
 
 G_DEFINE_TYPE_WITH_CODE(
     FlAccessibleNode,
@@ -81,7 +83,9 @@ G_DEFINE_TYPE_WITH_CODE(
         G_IMPLEMENT_INTERFACE(ATK_TYPE_COMPONENT,
                               fl_accessible_node_component_interface_init)
             G_IMPLEMENT_INTERFACE(ATK_TYPE_ACTION,
-                                  fl_accessible_node_action_interface_init))
+                                  fl_accessible_node_action_interface_init)
+                G_IMPLEMENT_INTERFACE(ATK_TYPE_TEXT,
+                                      fl_accessible_node_text_interface_init))
 
 // Returns TRUE if [flags] indicate this element is checkable.
 static gboolean is_checkable(FlutterSemanticsFlags flags) {
@@ -110,14 +114,20 @@ static gboolean is_selected(FlutterSemanticsFlags flags) {
   return flags.is_selected == kFlutterTristateTrue;
 }
 
-// Returns TRUE if [flags] indicate this element is sensitive.
-static gboolean is_sensitive(FlutterSemanticsFlags flags) {
-  return flags.is_enabled != kFlutterTristateNone;
+// Returns TRUE if [flags] indicate this element is expandable.
+static gboolean is_expandable(FlutterSemanticsFlags flags) {
+  return flags.is_expanded != kFlutterTristateNone;
+}
+
+// Returns TRUE if [flags] indicate this element is expanded.
+static gboolean is_expanded(FlutterSemanticsFlags flags) {
+  return flags.is_expanded == kFlutterTristateTrue;
 }
 
 // Returns TRUE if [flags] indicate this element is enabled.
+// Elements that don't declare an enabled state are treated as enabled.
 static gboolean is_enabled(FlutterSemanticsFlags flags) {
-  return flags.is_enabled == kFlutterTristateTrue;
+  return flags.is_enabled != kFlutterTristateFalse;
 }
 
 // Returns TRUE if [action] is set in [actions].
@@ -239,6 +249,9 @@ static AtkRole fl_accessible_node_get_role(AtkObject* accessible) {
   if (priv->flags.is_text_field) {
     return ATK_ROLE_TEXT;
   }
+  if (priv->heading_level > 0) {
+    return ATK_ROLE_HEADING;
+  }
   if (priv->flags.is_header) {
     return ATK_ROLE_HEADER;
   }
@@ -250,6 +263,22 @@ static AtkRole fl_accessible_node_get_role(AtkObject* accessible) {
   }
 
   return ATK_ROLE_PANEL;
+}
+
+// Implements AtkObject::get_attributes.
+static AtkAttributeSet* fl_accessible_node_get_attributes(
+    AtkObject* accessible) {
+  FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(accessible);
+  AtkAttributeSet* attributes = nullptr;
+
+  if (priv->heading_level > 0) {
+    AtkAttribute* level = g_new(AtkAttribute, 1);
+    level->name = g_strdup("level");
+    level->value = g_strdup_printf("%d", priv->heading_level);
+    attributes = g_slist_prepend(attributes, level);
+  }
+
+  return attributes;
 }
 
 // Implements AtkObject::ref_state_set.
@@ -279,10 +308,17 @@ static AtkStateSet* fl_accessible_node_ref_state_set(AtkObject* accessible) {
   if (is_selected(priv->flags)) {
     atk_state_set_add_state(state_set, ATK_STATE_SELECTED);
   }
+  if (is_expandable(priv->flags)) {
+    atk_state_set_add_state(state_set, ATK_STATE_EXPANDABLE);
+  }
+  if (is_expanded(priv->flags)) {
+    atk_state_set_add_state(state_set, ATK_STATE_EXPANDED);
+  }
+  // Flutter only has one concept of enabled, so set both ATK states from it.
+  // ATK_STATE_ENABLED: the element is not disabled ("grayed out").
+  // ATK_STATE_SENSITIVE: the user can interact with the element.
   if (is_enabled(priv->flags)) {
     atk_state_set_add_state(state_set, ATK_STATE_ENABLED);
-  }
-  if (is_sensitive(priv->flags)) {
     atk_state_set_add_state(state_set, ATK_STATE_SENSITIVE);
   }
   if (priv->flags.is_read_only) {
@@ -307,7 +343,7 @@ static void fl_accessible_node_get_extents(AtkComponent* component,
   *x = 0;
   *y = 0;
   g_autoptr(AtkObject) parent = ATK_OBJECT(g_weak_ref_get(&priv->parent));
-  if (parent != nullptr) {
+  if (coord_type != ATK_XY_PARENT && parent != nullptr) {
     atk_component_get_extents(ATK_COMPONENT(parent), x, y, nullptr, nullptr,
                               coord_type);
   }
@@ -423,11 +459,17 @@ static void fl_accessible_node_set_flags_impl(FlAccessibleNode* self,
     atk_object_notify_state_change(ATK_OBJECT(self), ATK_STATE_SELECTED,
                                    is_selected(priv->flags));
   }
-  if (flag_changed(is_sensitive(old_flags), is_sensitive(priv->flags))) {
-    atk_object_notify_state_change(ATK_OBJECT(self), ATK_STATE_SENSITIVE,
-                                   is_sensitive(priv->flags));
+  if (flag_changed(is_expandable(old_flags), is_expandable(priv->flags))) {
+    atk_object_notify_state_change(ATK_OBJECT(self), ATK_STATE_EXPANDABLE,
+                                   is_expandable(priv->flags));
+  }
+  if (flag_changed(is_expanded(old_flags), is_expanded(priv->flags))) {
+    atk_object_notify_state_change(ATK_OBJECT(self), ATK_STATE_EXPANDED,
+                                   is_expanded(priv->flags));
   }
   if (flag_changed(is_enabled(old_flags), is_enabled(priv->flags))) {
+    atk_object_notify_state_change(ATK_OBJECT(self), ATK_STATE_SENSITIVE,
+                                   is_enabled(priv->flags));
     atk_object_notify_state_change(ATK_OBJECT(self), ATK_STATE_ENABLED,
                                    is_enabled(priv->flags));
   }
@@ -499,6 +541,7 @@ static void fl_accessible_node_class_init(FlAccessibleNodeClass* klass) {
   ATK_OBJECT_CLASS(klass)->ref_child = fl_accessible_node_ref_child;
   ATK_OBJECT_CLASS(klass)->get_role = fl_accessible_node_get_role;
   ATK_OBJECT_CLASS(klass)->ref_state_set = fl_accessible_node_ref_state_set;
+  ATK_OBJECT_CLASS(klass)->get_attributes = fl_accessible_node_get_attributes;
   FL_ACCESSIBLE_NODE_CLASS(klass)->set_name = fl_accessible_node_set_name_impl;
   FL_ACCESSIBLE_NODE_CLASS(klass)->set_extents =
       fl_accessible_node_set_extents_impl;
@@ -547,6 +590,167 @@ static void fl_accessible_node_action_interface_init(AtkActionIface* iface) {
   iface->get_name = fl_accessible_node_get_name;
 }
 
+// Returns the number of UTF-8 characters in this node's text content. A
+// Flutter semantics node's text content is its accessibility name.
+static gint fl_accessible_node_get_text_length(FlAccessibleNodePrivate* priv) {
+  return priv->name != nullptr
+             ? static_cast<gint>(g_utf8_strlen(priv->name, -1))
+             : 0;
+}
+
+// Implements AtkText::get_character_count.
+static gint fl_accessible_node_get_character_count(AtkText* text) {
+  FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(text);
+  return fl_accessible_node_get_text_length(priv);
+}
+
+// Implements AtkText::get_text.
+static gchar* fl_accessible_node_get_text(AtkText* text,
+                                          gint start_offset,
+                                          gint end_offset) {
+  FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(text);
+  if (priv->name == nullptr) {
+    return g_strdup("");
+  }
+
+  gint count = fl_accessible_node_get_text_length(priv);
+  start_offset = CLAMP(start_offset, 0, count);
+  if (end_offset < 0) {
+    end_offset = count;
+  }
+  end_offset = CLAMP(end_offset, start_offset, count);
+
+  return g_utf8_substring(priv->name, start_offset, end_offset);
+}
+
+// Implements AtkText::get_character_at_offset.
+static gunichar fl_accessible_node_get_character_at_offset(AtkText* text,
+                                                           gint offset) {
+  FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(text);
+  if (priv->name == nullptr || offset < 0 ||
+      offset >= fl_accessible_node_get_text_length(priv)) {
+    return 0;
+  }
+
+  return g_utf8_get_char(g_utf8_offset_to_pointer(priv->name, offset));
+}
+
+// Implements AtkText::get_caret_offset.
+// Static text such as a heading has no caret.
+static gint fl_accessible_node_get_caret_offset(AtkText* text) {
+  (void)text;
+  return -1;
+}
+
+// Implements AtkText::get_n_selections.
+// Static text such as a heading cannot be selected, so report no selections.
+static gint fl_accessible_node_get_n_selections(AtkText* text) {
+  (void)text;
+  return 0;
+}
+
+// Implements AtkText::get_selection.
+static gchar* fl_accessible_node_get_selection(AtkText* text,
+                                               gint selection_num,
+                                               gint* start_offset,
+                                               gint* end_offset) {
+  (void)text;
+  (void)selection_num;
+  if (start_offset != nullptr) {
+    *start_offset = 0;
+  }
+  if (end_offset != nullptr) {
+    *end_offset = 0;
+  }
+  return nullptr;
+}
+
+// Implements AtkText::get_string_at_offset.
+static gchar* fl_accessible_node_get_string_at_offset(
+    AtkText* text,
+    gint offset,
+    AtkTextGranularity granularity,
+    gint* start_offset,
+    gint* end_offset) {
+  FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(text);
+  gint count = fl_accessible_node_get_text_length(priv);
+  if (offset < 0 || offset >= count) {
+    if (start_offset != nullptr) {
+      *start_offset = 0;
+    }
+    if (end_offset != nullptr) {
+      *end_offset = 0;
+    }
+    return nullptr;
+  }
+
+  switch (granularity) {
+    case ATK_TEXT_GRANULARITY_CHAR:
+      if (start_offset != nullptr) {
+        *start_offset = offset;
+      }
+      if (end_offset != nullptr) {
+        *end_offset = offset + 1;
+      }
+      return g_utf8_substring(priv->name, offset, offset + 1);
+    case ATK_TEXT_GRANULARITY_WORD:
+    case ATK_TEXT_GRANULARITY_SENTENCE:
+    case ATK_TEXT_GRANULARITY_LINE:
+    case ATK_TEXT_GRANULARITY_PARAGRAPH:
+      if (start_offset != nullptr) {
+        *start_offset = 0;
+      }
+      if (end_offset != nullptr) {
+        *end_offset = count;
+      }
+      return g_strdup(priv->name != nullptr ? priv->name : "");
+    default:
+      return nullptr;
+  }
+}
+
+// Implements AtkText::get_text_at_offset (deprecated, but still used by some
+// ATK clients to read the text content of non-editable objects such as
+// headings).
+static gchar* fl_accessible_node_get_text_at_offset(
+    AtkText* text,
+    gint offset,
+    AtkTextBoundary boundary_type,
+    gint* start_offset,
+    gint* end_offset) {
+  switch (boundary_type) {
+    case ATK_TEXT_BOUNDARY_CHAR:
+      return fl_accessible_node_get_string_at_offset(
+          text, offset, ATK_TEXT_GRANULARITY_CHAR, start_offset, end_offset);
+    case ATK_TEXT_BOUNDARY_WORD_START:
+    case ATK_TEXT_BOUNDARY_WORD_END:
+      return fl_accessible_node_get_string_at_offset(
+          text, offset, ATK_TEXT_GRANULARITY_WORD, start_offset, end_offset);
+    case ATK_TEXT_BOUNDARY_SENTENCE_START:
+    case ATK_TEXT_BOUNDARY_SENTENCE_END:
+      return fl_accessible_node_get_string_at_offset(
+          text, offset, ATK_TEXT_GRANULARITY_SENTENCE, start_offset,
+          end_offset);
+    case ATK_TEXT_BOUNDARY_LINE_START:
+    case ATK_TEXT_BOUNDARY_LINE_END:
+      return fl_accessible_node_get_string_at_offset(
+          text, offset, ATK_TEXT_GRANULARITY_LINE, start_offset, end_offset);
+    default:
+      return nullptr;
+  }
+}
+
+static void fl_accessible_node_text_interface_init(AtkTextIface* iface) {
+  iface->get_character_count = fl_accessible_node_get_character_count;
+  iface->get_text = fl_accessible_node_get_text;
+  iface->get_character_at_offset = fl_accessible_node_get_character_at_offset;
+  iface->get_caret_offset = fl_accessible_node_get_caret_offset;
+  iface->get_n_selections = fl_accessible_node_get_n_selections;
+  iface->get_selection = fl_accessible_node_get_selection;
+  iface->get_text_at_offset = fl_accessible_node_get_text_at_offset;
+  iface->get_string_at_offset = fl_accessible_node_get_string_at_offset;
+}
+
 static void fl_accessible_node_init(FlAccessibleNode* self) {
   FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(self);
   g_weak_ref_init(&priv->engine, nullptr);
@@ -590,13 +794,23 @@ void fl_accessible_node_set_children(FlAccessibleNode* self,
     }
   }
 
-  // Add new nodes.
+  // Add new nodes and move existing nodes so the order matches.
   for (guint i = 0; i < children->len; i++) {
     AtkObject* object = ATK_OBJECT(g_ptr_array_index(children, i));
-    if (!has_child(priv->children, object)) {
-      g_ptr_array_add(priv->children, g_object_ref(object));
-      g_signal_emit_by_name(self, "children-changed::add", i, object, nullptr);
+    if (i < priv->children->len &&
+        g_ptr_array_index(priv->children, i) == object) {
+      continue;
     }
+
+    g_object_ref(object);
+    guint old_index;
+    if (g_ptr_array_find(priv->children, object, &old_index)) {
+      g_signal_emit_by_name(self, "children-changed::remove", old_index, object,
+                            nullptr);
+      g_ptr_array_remove_index(priv->children, old_index);
+    }
+    g_ptr_array_insert(priv->children, i, object);
+    g_signal_emit_by_name(self, "children-changed::add", i, object, nullptr);
   }
 }
 
@@ -652,6 +866,14 @@ void fl_accessible_node_set_text_direction(FlAccessibleNode* self,
 
   return FL_ACCESSIBLE_NODE_GET_CLASS(self)->set_text_direction(self,
                                                                 direction);
+}
+
+void fl_accessible_node_set_heading_level(FlAccessibleNode* self,
+                                          int32_t heading_level) {
+  g_return_if_fail(FL_IS_ACCESSIBLE_NODE(self));
+
+  FlAccessibleNodePrivate* priv = FL_ACCESSIBLE_NODE_GET_PRIVATE(self);
+  priv->heading_level = heading_level;
 }
 
 void fl_accessible_node_perform_action(FlAccessibleNode* self,

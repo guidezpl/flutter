@@ -4,12 +4,19 @@
 
 #include "flutter/lib/gpu/shader_library.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "flutter/lib/gpu/shader.h"
 #include "fml/mapping.h"
 #include "gtest/gtest.h"
+#include "impeller/base/validation.h"
+#include "impeller/core/shader_types.h"
 #include "impeller/renderer/context.h"
 // Pulls in flatbuffers/flatbuffers.h (FlatBufferBuilder, Verifier) and the
 // generated impeller::fb::shaderbundle:: symbols.
@@ -158,6 +165,247 @@ TEST(FlutterGpuShaderLibraryTest,
   // verifier rejected it.
   auto library = ShaderLibrary::MakeFromFlatbuffer(
       impeller::Context::BackendType::kMetal, CreateMappingFromVector(valid),
+      "test_bundle");
+  EXPECT_FALSE(library);
+}
+
+// Serializes a single-fragment-shader bundle (Metal desktop variant) carrying
+// the given reflected textures and uniform structs, each as a
+// (name, ext_res_0) pair. A texture/struct whose ext_res_0 is the optimized-out
+// sentinel stands in for a resource the shader compiler dead-code-eliminated.
+static std::shared_ptr<std::vector<uint8_t>> BuildFragmentBundle(
+    const std::vector<std::pair<std::string, uint64_t>>& textures,
+    const std::vector<std::pair<std::string, uint64_t>>& structs) {
+  namespace fbs = impeller::fb::shaderbundle;
+
+  auto metal = std::make_unique<fbs::BackendShaderT>();
+  metal->stage = fbs::ShaderStage::kFragment;
+  metal->entrypoint = "main";
+  // The bytes are ignored at parse time (no GPU compile), but the field must be
+  // present and non-empty for the loader to build a code mapping.
+  metal->shader = {0};
+  for (const auto& [name, ext_res_0] : textures) {
+    auto texture = std::make_unique<fbs::ShaderUniformTextureT>();
+    texture->name = name;
+    texture->ext_res_0 = ext_res_0;
+    metal->uniform_textures.push_back(std::move(texture));
+  }
+  for (const auto& [name, ext_res_0] : structs) {
+    auto uniform = std::make_unique<fbs::ShaderUniformStructT>();
+    uniform->name = name;
+    uniform->ext_res_0 = ext_res_0;
+    uniform->size_in_bytes = 16;
+    metal->uniform_structs.push_back(std::move(uniform));
+  }
+
+  auto shader = std::make_unique<fbs::ShaderT>();
+  shader->name = "test";
+  shader->metal_desktop = std::move(metal);
+
+  fbs::ShaderBundleT bundle;
+  bundle.format_version =
+      static_cast<uint32_t>(fbs::ShaderBundleFormatVersion::kVersion);
+  bundle.shaders.push_back(std::move(shader));
+
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(fbs::ShaderBundle::Pack(builder, &bundle),
+                 fbs::ShaderBundleIdentifier());
+  return std::make_shared<std::vector<uint8_t>>(
+      builder.GetBufferPointer(),
+      builder.GetBufferPointer() + builder.GetSize());
+}
+
+// A sampler the shader compiler dead-code-eliminated is still listed in
+// reflection but carries the out-of-range binding sentinel. It must not be
+// registered as a bindable uniform texture (binding an out-of-range index
+// crashes the Metal backend), while a live sampler alongside it survives.
+TEST(FlutterGpuShaderLibraryTest, MakeFromFlatbufferSkipsOptimizedOutTexture) {
+  const uint64_t sentinel = impeller::kOptimizedOutBinding;
+  auto bundle = BuildFragmentBundle(
+      /*textures=*/{{"u_live", 0}, {"u_dced", sentinel}}, /*structs=*/{});
+  auto library = ShaderLibrary::MakeFromFlatbuffer(
+      impeller::Context::BackendType::kMetal, CreateMappingFromVector(bundle),
+      "test_bundle");
+  ASSERT_TRUE(library);
+  auto shader = library->FindShaderForTesting("test");
+  ASSERT_TRUE(shader);
+  EXPECT_NE(shader->GetUniformTexture("u_live"), nullptr);
+  EXPECT_EQ(shader->GetUniformTexture("u_dced"), nullptr);
+}
+
+// The same skip applies to a dead-code-eliminated uniform block.
+TEST(FlutterGpuShaderLibraryTest, MakeFromFlatbufferSkipsOptimizedOutStruct) {
+  const uint64_t sentinel = impeller::kOptimizedOutBinding;
+  auto bundle = BuildFragmentBundle(
+      /*textures=*/{}, /*structs=*/{{"Live", 0}, {"Dced", sentinel}});
+  auto library = ShaderLibrary::MakeFromFlatbuffer(
+      impeller::Context::BackendType::kMetal, CreateMappingFromVector(bundle),
+      "test_bundle");
+  ASSERT_TRUE(library);
+  auto shader = library->FindShaderForTesting("test");
+  ASSERT_TRUE(shader);
+  EXPECT_NE(shader->GetUniformStruct("Live"), nullptr);
+  EXPECT_EQ(shader->GetUniformStruct("Dced"), nullptr);
+}
+
+struct StorageBufferDescription {
+  std::string name;
+  uint64_t ext_res_0 = 0;
+  uint64_t binding = 0;
+  impeller::fb::shaderbundle::ShaderResourceAccess access =
+      impeller::fb::shaderbundle::ShaderResourceAccess::kReadWrite;
+};
+
+// Serializes a single-compute-shader bundle (Metal desktop variant) with the
+// given storage buffers and, when present, workgroup size.
+static std::shared_ptr<std::vector<uint8_t>> BuildComputeBundle(
+    const std::vector<StorageBufferDescription>& storage_buffers,
+    const std::optional<std::array<uint32_t, 3>>& workgroup_size) {
+  namespace fbs = impeller::fb::shaderbundle;
+
+  auto metal = std::make_unique<fbs::BackendShaderT>();
+  metal->stage = fbs::ShaderStage::kCompute;
+  metal->entrypoint = "main";
+  metal->shader = {0};
+  for (const auto& description : storage_buffers) {
+    auto storage_buffer = std::make_unique<fbs::ShaderStorageBufferT>();
+    storage_buffer->name = description.name;
+    storage_buffer->ext_res_0 = description.ext_res_0;
+    storage_buffer->binding = description.binding;
+    storage_buffer->access = description.access;
+    storage_buffer->size_in_bytes = 16;
+    storage_buffer->runtime_array_stride = 8;
+    metal->storage_buffers.push_back(std::move(storage_buffer));
+  }
+  if (workgroup_size.has_value()) {
+    metal->workgroup_size = std::make_unique<fbs::WorkgroupSize>(
+        (*workgroup_size)[0], (*workgroup_size)[1], (*workgroup_size)[2]);
+  }
+
+  auto shader = std::make_unique<fbs::ShaderT>();
+  shader->name = "test";
+  shader->metal_desktop = std::move(metal);
+
+  fbs::ShaderBundleT bundle;
+  bundle.format_version =
+      static_cast<uint32_t>(fbs::ShaderBundleFormatVersion::kVersion);
+  bundle.shaders.push_back(std::move(shader));
+
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(fbs::ShaderBundle::Pack(builder, &bundle),
+                 fbs::ShaderBundleIdentifier());
+  return std::make_shared<std::vector<uint8_t>>(
+      builder.GetBufferPointer(),
+      builder.GetBufferPointer() + builder.GetSize());
+}
+
+TEST(FlutterGpuShaderLibraryTest, MakeFromFlatbufferLoadsComputeMetadata) {
+  const uint64_t sentinel = impeller::kOptimizedOutBinding;
+  auto bundle = BuildComputeBundle(
+      {
+          {.name = "Input",
+           .ext_res_0 = 0,
+           .binding = 0,
+           .access =
+               impeller::fb::shaderbundle::ShaderResourceAccess::kReadOnly},
+          {.name = "Output",
+           .ext_res_0 = 1,
+           .binding = 1,
+           .access =
+               impeller::fb::shaderbundle::ShaderResourceAccess::kWriteOnly},
+          {.name = "Dced", .ext_res_0 = sentinel, .binding = 2},
+      },
+      std::array<uint32_t, 3>{8, 4, 2});
+  auto library = ShaderLibrary::MakeFromFlatbuffer(
+      impeller::Context::BackendType::kMetal, CreateMappingFromVector(bundle),
+      "test_bundle");
+  ASSERT_TRUE(library);
+  auto shader = library->FindShaderForTesting("test");
+  ASSERT_TRUE(shader);
+
+  EXPECT_EQ(shader->GetShaderStage(), impeller::ShaderStage::kCompute);
+  ASSERT_TRUE(shader->GetWorkgroupSize().has_value());
+  EXPECT_EQ(shader->GetWorkgroupSize().value(),
+            (std::array<uint32_t, 3>{8, 4, 2}));
+
+  const auto* input = shader->GetStorageBuffer("Input");
+  ASSERT_NE(input, nullptr);
+  EXPECT_EQ(input->access, Shader::StorageBufferBinding::Access::kReadOnly);
+  EXPECT_EQ(input->slot.ext_res_0, 0u);
+  EXPECT_EQ(input->size_in_bytes, 16u);
+  EXPECT_EQ(input->runtime_array_stride, 8u);
+  const auto* output = shader->GetStorageBuffer("Output");
+  ASSERT_NE(output, nullptr);
+  EXPECT_EQ(output->access, Shader::StorageBufferBinding::Access::kWriteOnly);
+  EXPECT_EQ(output->slot.binding, 1u);
+  // A storage buffer the Metal compiler dead-code-eliminated is kept, so that
+  // a compute shader takes the same bindings on every backend. Its sentinel
+  // index tells the compute pass not to bind it on the backend.
+  const auto* dced = shader->GetStorageBuffer("Dced");
+  ASSERT_NE(dced, nullptr);
+  EXPECT_EQ(dced->slot.ext_res_0, sentinel);
+  EXPECT_EQ(dced->size_in_bytes, 16u);
+  EXPECT_EQ(dced->runtime_array_stride, 8u);
+  EXPECT_EQ(shader->GetStorageBufferIndex("Missing"), -1);
+
+  // Dart binds by index, resolved once from the name.
+  const int input_index = shader->GetStorageBufferIndex("Input");
+  const int output_index = shader->GetStorageBufferIndex("Output");
+  ASSERT_GE(input_index, 0);
+  ASSERT_GE(output_index, 0);
+  EXPECT_NE(input_index, output_index);
+  EXPECT_EQ(shader->GetStorageBufferAt(input_index), input);
+  EXPECT_EQ(shader->GetStorageBufferAt(output_index), output);
+  EXPECT_EQ(shader->GetStorageBufferAt(shader->GetStorageBufferIndex("Dced")),
+            dced);
+  EXPECT_EQ(shader->GetStorageBufferAt(3), nullptr);
+  EXPECT_EQ(shader->GetStorageBufferAt(-1), nullptr);
+  EXPECT_EQ(input->metadata.name, "Input");
+
+  // Each storage buffer gets a descriptor set layout, which the Vulkan
+  // pipeline layout is built from.
+  size_t storage_layouts = 0;
+  for (const auto& layout : shader->GetDescriptorSetLayouts()) {
+    if (layout.descriptor_type == impeller::DescriptorType::kStorageBuffer) {
+      EXPECT_EQ(layout.shader_stage, impeller::ShaderStage::kCompute);
+      storage_layouts++;
+    }
+  }
+  EXPECT_EQ(storage_layouts, 3u);
+}
+
+// A storage buffer entry without a name, as a malformed `fromBytes` payload
+// could carry, is skipped instead of dereferenced.
+TEST(FlutterGpuShaderLibraryTest, MakeFromFlatbufferSkipsUnnamedStorageBuffer) {
+  // The object API leaves an empty string field out of the buffer entirely.
+  auto bundle =
+      BuildComputeBundle({{.name = "Data", .ext_res_0 = 0, .binding = 0},
+                          {.name = "", .ext_res_0 = 1, .binding = 1}},
+                         std::array<uint32_t, 3>{1, 1, 1});
+  auto library = ShaderLibrary::MakeFromFlatbuffer(
+      impeller::Context::BackendType::kMetal, CreateMappingFromVector(bundle),
+      "test_bundle");
+  ASSERT_TRUE(library);
+  auto shader = library->FindShaderForTesting("test");
+  ASSERT_TRUE(shader);
+  EXPECT_NE(shader->GetStorageBuffer("Data"), nullptr);
+  size_t storage_layouts = 0;
+  for (const auto& layout : shader->GetDescriptorSetLayouts()) {
+    if (layout.descriptor_type == impeller::DescriptorType::kStorageBuffer) {
+      storage_layouts++;
+    }
+  }
+  EXPECT_EQ(storage_layouts, 1u);
+}
+
+// A compute shader without a workgroup size cannot be dispatched, so it is
+// left out of the library.
+TEST(FlutterGpuShaderLibraryTest,
+     MakeFromFlatbufferSkipsComputeShaderWithoutWorkgroupSize) {
+  impeller::ScopedValidationDisable disable_validation;
+  auto bundle = BuildComputeBundle({}, std::nullopt);
+  auto library = ShaderLibrary::MakeFromFlatbuffer(
+      impeller::Context::BackendType::kMetal, CreateMappingFromVector(bundle),
       "test_bundle");
   EXPECT_FALSE(library);
 }
